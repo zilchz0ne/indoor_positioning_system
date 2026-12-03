@@ -76,17 +76,28 @@ async def experiment_collector(
     print("==========================================================")
 
 
+
 async def trilateration_worker(shared_rssi, shared_raw_positions, solver):
+    last_snapshots: Dict[str, Dict[str, Optional[int]]] = {}
+    seq_by_target: Dict[str, int] = {}
+
     while True:
         target_ids = list(shared_rssi.keys())
         for tid in target_ids:
-            raw_pos = solver.solve(shared_rssi, target_id=tid)
-            if raw_pos:
-                shared_raw_positions.append(raw_pos)
-        await asyncio.sleep(0.05)
+            current_snapshot = dict(shared_rssi[tid])
+            if current_snapshot != last_snapshots.get(tid):
+                last_snapshots[tid] = current_snapshot
+                raw_pos = solver.solve(shared_rssi, target_id=tid)
+                if raw_pos:
+                    seq_by_target[tid] = seq_by_target.get(tid, 0) + 1
+                    raw_pos["seq"] = seq_by_target[tid]
+                    shared_raw_positions.append(raw_pos)
+        await asyncio.sleep(0.1)
 
 
 async def dbscan_worker(shared_raw_positions, shared_clean_positions, dbscan_filter):
+    last_processed_seq: Dict[str, int] = {}
+
     while True:
         if len(shared_raw_positions) >= dbscan_filter.min_samples:
             buffer_snapshot = list(shared_raw_positions)
@@ -98,13 +109,20 @@ async def dbscan_worker(shared_raw_positions, shared_clean_positions, dbscan_fil
                     by_target.setdefault(tid, []).append(pt)
 
             for tid, target_pts in by_target.items():
-                if len(target_pts) >= dbscan_filter.min_samples:
-                    clean_pos = dbscan_filter.filter_positions(target_pts)
-                    if clean_pos:
-                        shared_clean_positions[tid] = clean_pos
+                if len(target_pts) < dbscan_filter.min_samples:
+                    continue
+
+                latest_seq = target_pts[-1]["seq"]
+                if latest_seq == last_processed_seq.get(tid):
+                    continue  # No new raw reading for this target yet
+
+                clean_pos = dbscan_filter.filter_positions(target_pts)
+                if clean_pos:
+                    clean_pos["seq"] = latest_seq
+                    shared_clean_positions[tid] = clean_pos
+                    last_processed_seq[tid] = latest_seq
 
         await asyncio.sleep(0.1)
-
 
 async def main():
     parser = argparse.ArgumentParser(description="IPS Multi-Target Experimental Data Collector")

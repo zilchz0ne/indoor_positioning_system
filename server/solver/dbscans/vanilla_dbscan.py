@@ -44,8 +44,16 @@ class DBSCANPositionFilter:
         labels = clustering.labels_
 
         # Separate cluster points from noise points (-1)
-        valid_mask = labels != -1
-        valid_coords = coords[valid_mask]
+        unique_labels, counts = np.unique(labels[labels != -1], return_counts=True)
+
+        if len(unique_labels) == 0:
+            mean_x, mean_y = np.mean(coords, axis=0)
+            return {"target_id": target_id, "x": round(float(mean_x), 2), "y": round(float(mean_y), 2), "is_filtered": False}
+
+        # Pick only the largest dense cluster
+        largest_cluster_label = unique_labels[np.argmax(counts)]
+        valid_coords = coords[labels == largest_cluster_label]
+        centroid_x, centroid_y = np.mean(valid_coords, axis=0)
 
         # Scenario A: All points were classified as noise
         if len(valid_coords) == 0:
@@ -62,3 +70,5 @@ class DBSCANPositionFilter:
             "y": round(float(centroid_y), 2),
             "is_filtered": True
         }
+
+

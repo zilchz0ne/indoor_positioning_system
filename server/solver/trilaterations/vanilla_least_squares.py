@@ -1,9 +1,4 @@
-"""
-solver/trilaterations/vanilla_least_squares.py
------------------------------------------------
-Pure math solver that converts active RSSI snapshot readings into a single raw (x, y) coordinate.
-"""
-
+from collections import deque
 from typing import Dict, Any, Optional
 import numpy as np
 from scipy.optimize import least_squares
@@ -11,22 +6,23 @@ from solver.distance import rssi_to_distance
 
 
 class TrilaterationSolver:
-
-    def __init__(self, anchors: Dict[str, Dict[str, Any]], platform_ft: float, **kwargs):
+    def __init__(self, anchors: Dict[str, Dict[str, Any]], platform_ft: float, rssi_window: int = 5, **kwargs):
         self.anchors = anchors
         self.platform_ft = platform_ft
-        # Isolated state per target: { target_id: [x, y] }
+        self.rssi_window = rssi_window
         self.last_known_pos: Dict[str, list[float]] = {}
+        # Rolling RSSI buffer per target & anchor: { target_id: { mac: deque } }
+        self.rssi_history: Dict[str, Dict[str, deque]] = {}
 
     def solve(self, shared_rssi: Dict[str, Dict[str, Optional[int]]], target_id: str = "T1") -> Optional[Dict[str, Any]]:
         target_rssi = shared_rssi.get(target_id)
         if not target_rssi:
             return None
 
-        # Filter active anchors with valid RSSI readings for this target
-        active = [(mac, cfg) for mac, cfg in self.anchors.items() if target_rssi.get(mac) is not None]
+        if target_id not in self.rssi_history:
+            self.rssi_history[target_id] = {}
 
-        # Enforce boundary contract: Must have at least 3 active anchors
+        active = [(mac, cfg) for mac, cfg in self.anchors.items() if target_rssi.get(mac) is not None]
         if len(active) < 3:
             return None
 
@@ -34,22 +30,32 @@ class TrilaterationSolver:
         distances = []
 
         for mac, cfg in active:
-            rssi = target_rssi[mac]
-            dist = rssi_to_distance(rssi, cfg["tx"], cfg["n"])
+            raw_rssi = target_rssi[mac]
+            buf = self.rssi_history[target_id].setdefault(mac, deque(maxlen=self.rssi_window))
+            buf.append(raw_rssi)
+
+            # Median filter kills sudden multipath spikes
+            smooth_rssi = float(np.median(buf))
+            dist = rssi_to_distance(smooth_rssi, cfg["tx"], cfg["n"])
             anchor_coords.append((cfg["x"], cfg["y"]))
             distances.append(dist)
 
-        initial_guess = (
-            self.last_known_pos[target_id]
-            if target_id in self.last_known_pos
-            else [self.platform_ft / 2.0, self.platform_ft / 2.0]
+        initial_guess = self.last_known_pos.get(
+            target_id,
+            [self.platform_ft / 2.0, self.platform_ft / 2.0]
         )
 
         def residuals(pos):
             x, y = pos
             return [np.hypot(x - ax, y - ay) - d for (ax, ay), d in zip(anchor_coords, distances)]
 
-        result = least_squares(residuals, initial_guess)
+        # Clamp solution inside platform bounds & use robust loss
+        result = least_squares(
+            residuals,
+            initial_guess,
+            bounds=([0.0, 0.0], [self.platform_ft, self.platform_ft]),
+            loss="soft_l1",
+        )
         raw_x = round(float(result.x[0]), 2)
         raw_y = round(float(result.x[1]), 2)
 

@@ -88,7 +88,7 @@ void loop() {
   }
 
   Serial.println("BLE scan...");
-  BLEScanResults* results = scanner->start(3, false);
+  BLEScanResults* results = scanner->start(1, false);
 
   if (results == nullptr) {
     Serial.println("BLE scan failed — retrying...");
@@ -106,8 +106,9 @@ void loop() {
     }
   }
 
+  int count = results->getCount();
   scanner->clearResults();
-  Serial.printf("Scan done: %d devices seen, %d packets sent\n\n", results->getCount(), sent);
+  Serial.printf("Scan done: %d devices seen, %d packets sent\n\n", count, sent);
 
   delay(200);
 }
